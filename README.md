@@ -66,7 +66,7 @@ cargo test -p event-store --test postgres_integration
 # Projection tests
 cargo test -p projections
 
-# All tests (224 total)
+# All tests (238 total)
 cargo test
 
 # Benchmarks
@@ -283,6 +283,7 @@ Detailed documentation on the architectural patterns used in this project:
 | [CQRS](./docs/cqrs.md) | Separate read and write models for scalability |
 | [Saga Pattern](./docs/saga-pattern.md) | Manage distributed transactions with compensation |
 | [Architecture](./docs/architecture.md) | How all patterns work together |
+| [Order Extensions](./docs/order-extensions.md) | Customer-configured fields, and changing them after creation |
 
 See the [docs folder](./docs/) for the complete documentation.
 

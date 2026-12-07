@@ -504,3 +504,111 @@ async fn test_create_order_with_invalid_customer_id() {
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+#[tokio::test]
+async fn test_order_extension_over_http() {
+    use serde_json::json;
+
+    let app = setup();
+    let customer = uuid::Uuid::new_v4().to_string();
+    let config_uri = format!("/customers/{customer}/extension-config");
+
+    let (status, saved) = send(
+        &app,
+        "PUT",
+        &config_uri,
+        json!({
+            "on_create": [
+                { "name": "po_number", "type": "string", "required": true, "source": { "payload": "po" } }
+            ],
+            "on_update": [
+                { "name": "gift_note", "type": "string", "source": { "payload": "note" } }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["version"], 1);
+
+    // A missing required field is rejected
+    let (status, error) = send(
+        &app,
+        "POST",
+        "/orders",
+        json!({ "customer_id": customer, "items": [] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().unwrap().contains("po_number"));
+
+    let (status, created) = send(
+        &app,
+        "POST",
+        "/orders",
+        json!({
+            "customer_id": customer,
+            "items": [{ "product_id": "SKU-001", "product_name": "Widget", "quantity": 1, "unit_price_cents": 1000 }],
+            "extension": { "po": "P-1" }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let order = format!("/orders/{}", created["order_id"].as_str().unwrap());
+
+    // The client modifies the order
+    let (status, updated) = send(
+        &app,
+        "PATCH",
+        &format!("{order}/extension"),
+        json!({ "note": "Happy birthday" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        updated["extension"],
+        json!({ "po_number": "P-1", "gift_note": "Happy birthday" })
+    );
+
+    // The listing, served by the projection, agrees
+    let (_, listed) = send(&app, "GET", "/orders", json!(null)).await;
+    assert_eq!(listed[0]["extension"], updated["extension"]);
+
+    // Once submitted, no more changes
+    let (status, _) = send(&app, "POST", &format!("{order}/submit"), json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("{order}/extension"),
+        json!({ "note": "Too late" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}

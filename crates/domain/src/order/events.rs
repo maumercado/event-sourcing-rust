@@ -2,11 +2,12 @@
 
 use chrono::{DateTime, Utc};
 use common::AggregateId;
+use event_store::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::aggregate::DomainEvent;
 
-use super::{CustomerId, Money, OrderItem, ProductId};
+use super::{CustomerId, ExtensionFields, ExtensionTrigger, Money, OrderItem, ProductId};
 
 /// Events that can occur on an order aggregate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +39,9 @@ pub enum OrderEvent {
 
     /// Order was cancelled.
     OrderCancelled(OrderCancelledData),
+
+    /// Customer-specific fields were set or changed.
+    OrderExtended(OrderExtendedData),
 }
 
 impl DomainEvent for OrderEvent {
@@ -52,6 +56,7 @@ impl DomainEvent for OrderEvent {
             OrderEvent::OrderProcessing(_) => "OrderProcessing",
             OrderEvent::OrderCompleted(_) => "OrderCompleted",
             OrderEvent::OrderCancelled(_) => "OrderCancelled",
+            OrderEvent::OrderExtended(_) => "OrderExtended",
         }
     }
 }
@@ -161,6 +166,22 @@ pub struct OrderCancelledData {
     pub cancelled_by: Option<String>,
 }
 
+/// Data for OrderExtended event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderExtendedData {
+    /// The checked fields to merge into the order.
+    pub fields: ExtensionFields,
+
+    /// Whether this happened at creation or as a later change.
+    pub trigger: ExtensionTrigger,
+
+    /// Version of the customer's configuration that produced the fields.
+    pub config_version: Version,
+
+    /// When the fields were recorded.
+    pub extended_at: DateTime<Utc>,
+}
+
 // Convenience constructors for events
 impl OrderEvent {
     /// Creates an OrderCreated event.
@@ -197,6 +218,20 @@ impl OrderEvent {
             product_id,
             old_quantity,
             new_quantity,
+        })
+    }
+
+    /// Creates an OrderExtended event.
+    pub fn order_extended(
+        fields: ExtensionFields,
+        trigger: ExtensionTrigger,
+        config_version: Version,
+    ) -> Self {
+        OrderEvent::OrderExtended(OrderExtendedData {
+            fields,
+            trigger,
+            config_version,
+            extended_at: Utc::now(),
         })
     }
 

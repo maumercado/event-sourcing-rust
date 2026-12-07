@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::aggregate::{Aggregate, SnapshotCapable};
 
 use super::{
-    CustomerId, Money, OrderError, OrderEvent, OrderItem, OrderState, ProductId,
+    CustomerId, ExtensionFields, ExtensionTrigger, Money, OrderError, OrderEvent, OrderItem,
+    OrderState, ProductId,
     events::{ItemAddedData, ItemQuantityUpdatedData, OrderCreatedData},
+    merge_extension,
 };
 
 /// Order aggregate root.
@@ -42,6 +44,10 @@ pub struct Order {
     /// even though the state stays Draft until inventory is reserved.
     #[serde(default)]
     submitted: bool,
+
+    /// Customer-specific fields, built from OrderExtended events.
+    #[serde(default)]
+    extension: ExtensionFields,
 }
 
 impl Aggregate for Order {
@@ -85,6 +91,9 @@ impl Aggregate for Order {
             }
             OrderEvent::OrderCancelled(_) => {
                 self.state = OrderState::Cancelled;
+            }
+            OrderEvent::OrderExtended(data) => {
+                merge_extension(&mut self.extension, data.fields);
             }
         }
     }
@@ -131,6 +140,11 @@ impl Order {
     /// Returns the total amount.
     pub fn total_amount(&self) -> Money {
         self.total_amount
+    }
+
+    /// Returns the customer-specific fields.
+    pub fn extension(&self) -> &ExtensionFields {
+        &self.extension
     }
 
     /// Returns true if the order has items.
@@ -231,6 +245,31 @@ impl Order {
             // No change
             Ok(vec![])
         }
+    }
+
+    /// Sets or changes customer-specific fields.
+    ///
+    /// `fields` must already be checked against the customer's configuration.
+    /// Returns no events if nothing would change.
+    pub fn extend(
+        &self,
+        fields: ExtensionFields,
+        trigger: ExtensionTrigger,
+        config_version: Version,
+    ) -> Result<Vec<OrderEvent>, OrderError> {
+        self.ensure_modifiable("change extension")?;
+
+        let mut next = self.extension.clone();
+        merge_extension(&mut next, fields.clone());
+        if next == self.extension {
+            return Ok(vec![]);
+        }
+
+        Ok(vec![OrderEvent::order_extended(
+            fields,
+            trigger,
+            config_version,
+        )])
     }
 
     /// Submits the order for processing.

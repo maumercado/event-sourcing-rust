@@ -1,14 +1,17 @@
 //! Order service providing a simplified API for order operations.
 
 use common::AggregateId;
-use event_store::EventStore;
+use event_store::{EventStore, Version};
 
+use crate::aggregate::Aggregate;
 use crate::command::{CommandHandler, CommandResult};
+use crate::customer::CustomerExtensions;
 use crate::error::DomainError;
 
 use super::{
-    AddItem, CancelOrder, CompleteOrder, CreateOrder, CustomerId, MarkReserved, Money, Order,
-    OrderItem, ProductId, RemoveItem, StartProcessing, SubmitOrder, UpdateItemQuantity,
+    AddItem, CancelOrder, CompleteOrder, CreateOrder, CustomerId, ExtensionConfig, ExtensionFields,
+    ExtensionTrigger, MarkReserved, Money, Order, OrderEvent, OrderItem, ProductId, RemoveItem,
+    StartProcessing, SubmitOrder, UpdateItemQuantity,
 };
 
 impl From<super::OrderError> for DomainError {
@@ -23,13 +26,15 @@ impl From<super::OrderError> for DomainError {
 /// and providing convenient methods for common operations.
 pub struct OrderService<S: EventStore> {
     handler: CommandHandler<S, Order>,
+    customers: CommandHandler<S, CustomerExtensions>,
 }
 
-impl<S: EventStore> OrderService<S> {
+impl<S: EventStore + Clone> OrderService<S> {
     /// Creates a new order service with the given event store.
     pub fn new(store: S) -> Self {
         Self {
-            handler: CommandHandler::new(store),
+            handler: CommandHandler::new(store.clone()),
+            customers: CommandHandler::new(store),
         }
     }
 
@@ -38,17 +43,87 @@ impl<S: EventStore> OrderService<S> {
         &self.handler
     }
 
-    /// Creates a new order for a customer.
+    /// Replaces a customer's extension rules and returns the config version.
+    #[tracing::instrument(skip(self, config))]
+    pub async fn configure_extensions(
+        &self,
+        customer_id: CustomerId,
+        config: ExtensionConfig,
+    ) -> Result<Version, DomainError> {
+        let stream_id = CustomerExtensions::stream_id(customer_id);
+        let result = self
+            .customers
+            .execute(stream_id, |current| current.configure(customer_id, config))
+            .await?;
+
+        Ok(result.new_version)
+    }
+
+    /// Loads a customer's extension rules and their version.
     #[tracing::instrument(skip(self))]
+    pub async fn extension_config(
+        &self,
+        customer_id: CustomerId,
+    ) -> Result<(ExtensionConfig, Version), DomainError> {
+        let customer = self
+            .customers
+            .load(CustomerExtensions::stream_id(customer_id))
+            .await?;
+
+        Ok((customer.config().clone(), customer.version()))
+    }
+
+    /// Creates a new order for a customer.
+    ///
+    /// The extension is checked first, so a rejected payload leaves no order
+    /// behind. Both events are appended together.
+    #[tracing::instrument(skip(self, cmd), fields(order_id = %cmd.order_id))]
     pub async fn create_order(
         &self,
         cmd: CreateOrder,
     ) -> Result<CommandResult<Order>, DomainError> {
         let order_id = cmd.order_id;
         let customer_id = cmd.customer_id;
+        let (config, config_version) = self.extension_config(customer_id).await?;
+        let fields = config.build(ExtensionTrigger::Create, &cmd.extension)?;
 
         self.handler
-            .execute(order_id, |order| order.create(order_id, customer_id))
+            .execute(order_id, |order| {
+                let mut events = order.create(order_id, customer_id)?;
+                if !fields.is_empty() {
+                    events.push(OrderEvent::order_extended(
+                        fields,
+                        ExtensionTrigger::Create,
+                        config_version,
+                    ));
+                }
+                Ok(events)
+            })
+            .await
+    }
+
+    /// Applies a client's change to an order's extension fields.
+    #[tracing::instrument(skip(self, payload))]
+    pub async fn update_extension(
+        &self,
+        order_id: AggregateId,
+        payload: ExtensionFields,
+    ) -> Result<CommandResult<Order>, DomainError> {
+        let customer_id = self
+            .get_order(order_id)
+            .await?
+            .and_then(|order| order.customer_id())
+            .ok_or_else(|| DomainError::AggregateNotFound {
+                aggregate_type: Order::aggregate_type(),
+                aggregate_id: order_id.to_string(),
+            })?;
+        let (config, config_version) = self.extension_config(customer_id).await?;
+        let fields = config.build(ExtensionTrigger::Update, &payload)?;
+
+        self.handler
+            .execute(order_id, |order| {
+                order.extend(fields, ExtensionTrigger::Update, config_version)
+            })
             .await
     }
 
@@ -188,10 +263,11 @@ impl<S: EventStore> OrderService<S> {
             Some(r) => Ok(r),
             None => {
                 let order = self.handler.load(order_id).await?;
+                let new_version = order.version();
                 Ok(CommandResult {
                     aggregate: order,
                     events: vec![],
-                    new_version: event_store::Version::first(),
+                    new_version,
                 })
             }
         }
@@ -392,6 +468,115 @@ mod tests {
             .unwrap();
         assert_eq!(item.quantity, 5);
         assert_eq!(result.aggregate.total_amount().cents(), 5000);
+    }
+
+    fn po_config() -> ExtensionConfig {
+        serde_json::from_value(serde_json::json!({
+            "on_create": [
+                { "name": "po_number", "type": "string", "required": true, "source": { "payload": "po" } }
+            ],
+            "on_update": [
+                { "name": "po_number", "type": "string", "source": { "payload": "po" } }
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn po(value: &str) -> ExtensionFields {
+        serde_json::json!({ "po": value })
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    async fn extended_order(
+        store: InMemoryEventStore,
+    ) -> (OrderService<InMemoryEventStore>, AggregateId, CustomerId) {
+        let service = OrderService::new(store);
+        let customer_id = CustomerId::new();
+        service
+            .configure_extensions(customer_id, po_config())
+            .await
+            .unwrap();
+        let cmd = CreateOrder::for_customer(customer_id).with_extension(po("P-1"));
+        let order_id = cmd.order_id;
+        service.create_order(cmd).await.unwrap();
+        (service, order_id, customer_id)
+    }
+
+    #[tokio::test]
+    async fn test_create_records_extension_with_the_order() {
+        let (service, order_id, _) = extended_order(InMemoryEventStore::new()).await;
+
+        let order = service.get_order(order_id).await.unwrap().unwrap();
+        assert_eq!(order.extension()["po_number"], "P-1");
+        assert_eq!(order.version(), Version::new(2));
+    }
+
+    #[tokio::test]
+    async fn test_rejected_extension_creates_no_order() {
+        let store = InMemoryEventStore::new();
+        let service = OrderService::new(store);
+        let customer_id = CustomerId::new();
+        service
+            .configure_extensions(customer_id, po_config())
+            .await
+            .unwrap();
+
+        let cmd = CreateOrder::for_customer(customer_id);
+        let order_id = cmd.order_id;
+
+        assert!(service.create_order(cmd).await.is_err());
+        assert!(service.get_order(order_id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_client_changes_extension() {
+        let (service, order_id, _) = extended_order(InMemoryEventStore::new()).await;
+
+        let result = service.update_extension(order_id, po("P-2")).await.unwrap();
+        assert_eq!(result.events.len(), 1);
+        assert_eq!(result.aggregate.extension()["po_number"], "P-2");
+
+        // Sending the same value again records nothing
+        let retry = service.update_extension(order_id, po("P-2")).await.unwrap();
+        assert!(retry.events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_replay_ignores_later_config_changes() {
+        let (service, order_id, customer_id) = extended_order(InMemoryEventStore::new()).await;
+
+        // The customer drops every rule after the order was placed
+        service
+            .configure_extensions(customer_id, ExtensionConfig::default())
+            .await
+            .unwrap();
+
+        let order = service.get_order(order_id).await.unwrap().unwrap();
+        assert_eq!(order.extension()["po_number"], "P-1");
+    }
+
+    #[tokio::test]
+    async fn test_extension_is_frozen_after_submit() {
+        let (service, order_id, _) = extended_order(InMemoryEventStore::new()).await;
+        service
+            .add_item_to_order(order_id, "SKU-001", "Widget", 1, Money::from_cents(1000))
+            .await
+            .unwrap();
+        service
+            .submit_order(SubmitOrder::new(order_id))
+            .await
+            .unwrap();
+
+        let result = service.update_extension(order_id, po("P-2")).await;
+
+        assert!(matches!(
+            result,
+            Err(DomainError::Order(
+                crate::order::OrderError::AlreadySubmitted { .. }
+            ))
+        ));
     }
 
     #[tokio::test]

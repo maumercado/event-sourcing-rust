@@ -10,7 +10,7 @@ pub mod routes;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use event_store::EventStore;
 use metrics_exporter_prometheus::PrometheusHandle;
 use projections::{CurrentOrdersView, ProjectionProcessor};
@@ -40,6 +40,15 @@ pub fn create_app<S: EventStore + Clone + 'static>(
         .route("/orders/{id}/fulfill", post(routes::orders::fulfill::<S>))
         .route("/orders/{id}/saga", get(routes::orders::saga_status::<S>))
         .route("/orders/{id}/events", get(routes::orders::events::<S>))
+        .route(
+            "/orders/{id}/extension",
+            patch(routes::orders::update_extension::<S>),
+        )
+        .route(
+            "/customers/{id}/extension-config",
+            get(routes::customers::get_extension_config::<S>)
+                .put(routes::customers::put_extension_config::<S>),
+        )
         .with_state(state)
         .merge(metrics_router)
         .layer(

@@ -52,6 +52,7 @@ fn domain_error_to_response(err: DomainError) -> (StatusCode, String) {
             | OrderError::CustomerIdRequired
             | OrderError::AlreadyCreated => (StatusCode::BAD_REQUEST, err.to_string()),
         },
+        DomainError::Extension(_) => (StatusCode::BAD_REQUEST, err.to_string()),
         DomainError::AggregateNotFound { .. } => (StatusCode::NOT_FOUND, err.to_string()),
         DomainError::EventStore(EventStoreError::ConcurrencyConflict { .. }) => {
             (StatusCode::CONFLICT, err.to_string())

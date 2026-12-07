@@ -3,6 +3,7 @@
 mod aggregate;
 mod commands;
 mod events;
+mod extension;
 mod service;
 mod state;
 mod value_objects;
@@ -11,8 +12,12 @@ pub use aggregate::Order;
 pub use commands::*;
 pub use events::{
     ItemAddedData, ItemQuantityUpdatedData, ItemRemovedData, OrderCancelledData,
-    OrderCompletedData, OrderCreatedData, OrderEvent, OrderProcessingData, OrderReservedData,
-    OrderSubmittedData,
+    OrderCompletedData, OrderCreatedData, OrderEvent, OrderExtendedData, OrderProcessingData,
+    OrderReservedData, OrderSubmittedData,
+};
+pub use extension::{
+    ExtensionConfig, ExtensionError, ExtensionFields, ExtensionTrigger, FieldSpec, FieldType,
+    Source, merge_extension,
 };
 pub use service::OrderService;
 pub use state::OrderState;

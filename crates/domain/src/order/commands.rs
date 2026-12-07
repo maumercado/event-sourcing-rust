@@ -4,7 +4,7 @@ use common::AggregateId;
 
 use crate::command::Command;
 
-use super::{CustomerId, Money, Order, OrderItem, ProductId};
+use super::{CustomerId, ExtensionFields, Money, Order, OrderItem, ProductId};
 
 /// Command to create a new order.
 #[derive(Debug, Clone)]
@@ -14,6 +14,9 @@ pub struct CreateOrder {
 
     /// The customer placing the order.
     pub customer_id: CustomerId,
+
+    /// Values for the customer's `on_create` extension fields.
+    pub extension: ExtensionFields,
 }
 
 impl CreateOrder {
@@ -22,15 +25,19 @@ impl CreateOrder {
         Self {
             order_id,
             customer_id,
+            extension: ExtensionFields::new(),
         }
     }
 
     /// Creates a new CreateOrder command with a generated order ID.
     pub fn for_customer(customer_id: CustomerId) -> Self {
-        Self {
-            order_id: AggregateId::new(),
-            customer_id,
-        }
+        Self::new(AggregateId::new(), customer_id)
+    }
+
+    /// Attaches values for the customer's extension fields.
+    pub fn with_extension(mut self, extension: ExtensionFields) -> Self {
+        self.extension = extension;
+        self
     }
 }
 

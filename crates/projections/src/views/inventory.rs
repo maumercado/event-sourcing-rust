@@ -321,7 +321,9 @@ impl Projection for InventoryView {
                 }
             }
             // Submitted and Processing don't change inventory
-            OrderEvent::OrderSubmitted(_) | OrderEvent::OrderProcessing(_) => {}
+            OrderEvent::OrderSubmitted(_)
+            | OrderEvent::OrderProcessing(_)
+            | OrderEvent::OrderExtended(_) => {}
         }
 
         state.position = state.position.advance();
