@@ -98,7 +98,7 @@ impl CustomerOrdersView {
     pub async fn get_top_customers(&self, limit: usize) -> Vec<CustomerOrdersSummary> {
         let state = self.state.read().await;
         let mut customers: Vec<_> = state.customers.values().cloned().collect();
-        customers.sort_by(|a, b| b.total_spent.cents().cmp(&a.total_spent.cents()));
+        customers.sort_by_key(|c| std::cmp::Reverse(c.total_spent.cents()));
         customers.truncate(limit);
         customers
     }
@@ -195,7 +195,8 @@ impl Projection for CustomerOrdersView {
             // State transitions don't affect customer stats
             OrderEvent::OrderSubmitted(_)
             | OrderEvent::OrderReserved(_)
-            | OrderEvent::OrderProcessing(_) => {}
+            | OrderEvent::OrderProcessing(_)
+            | OrderEvent::OrderExtended(_) => {}
         }
 
         state.position = state.position.advance();

@@ -6,7 +6,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use common::AggregateId;
-use domain::{CustomerId, Money, OrderEvent, OrderState, ProductId};
+use domain::{
+    CustomerId, ExtensionFields, Money, OrderEvent, OrderState, ProductId, merge_extension,
+};
 use event_store::EventEnvelope;
 use tokio::sync::RwLock;
 
@@ -34,6 +36,7 @@ pub struct CurrentOrderSummary {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub items: HashMap<ProductId, OrderItemSummary>,
+    pub extension: ExtensionFields,
 }
 
 impl CurrentOrderSummary {
@@ -137,6 +140,7 @@ impl Projection for CurrentOrdersView {
                         created_at: data.created_at,
                         updated_at: data.created_at,
                         items: HashMap::new(),
+                        extension: ExtensionFields::new(),
                     },
                 );
             }
@@ -191,6 +195,12 @@ impl Projection for CurrentOrdersView {
             }
             OrderEvent::OrderCompleted(_) | OrderEvent::OrderCancelled(_) => {
                 orders.remove(&order_id);
+            }
+            OrderEvent::OrderExtended(data) => {
+                if let Some(order) = orders.get_mut(&order_id) {
+                    merge_extension(&mut order.extension, data.fields);
+                    order.updated_at = data.extended_at;
+                }
             }
         }
 

@@ -42,7 +42,9 @@ impl IntoResponse for ApiError {
 fn domain_error_to_response(err: DomainError) -> (StatusCode, String) {
     match &err {
         DomainError::Order(order_err) => match order_err {
-            OrderError::InvalidStateTransition { .. } => (StatusCode::CONFLICT, err.to_string()),
+            OrderError::InvalidStateTransition { .. } | OrderError::AlreadySubmitted { .. } => {
+                (StatusCode::CONFLICT, err.to_string())
+            }
             OrderError::ItemNotFound { .. } => (StatusCode::NOT_FOUND, err.to_string()),
             OrderError::InvalidQuantity { .. }
             | OrderError::InvalidPrice { .. }
@@ -50,6 +52,7 @@ fn domain_error_to_response(err: DomainError) -> (StatusCode, String) {
             | OrderError::CustomerIdRequired
             | OrderError::AlreadyCreated => (StatusCode::BAD_REQUEST, err.to_string()),
         },
+        DomainError::Extension(_) => (StatusCode::BAD_REQUEST, err.to_string()),
         DomainError::AggregateNotFound { .. } => (StatusCode::NOT_FOUND, err.to_string()),
         DomainError::EventStore(EventStoreError::ConcurrencyConflict { .. }) => {
             (StatusCode::CONFLICT, err.to_string())

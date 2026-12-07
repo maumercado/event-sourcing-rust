@@ -78,6 +78,14 @@ where
             return Err(SagaError::OrderNotReady("Order has no items".to_string()));
         }
 
+        // 2. Submit the order (stays Draft, records OrderSubmitted). This freezes
+        // its contents, so read items and total from the submitted aggregate.
+        let order = self
+            .order_service
+            .submit_order(SubmitOrder::new(order_id))
+            .await?
+            .aggregate;
+
         let customer_id = order
             .customer_id()
             .ok_or_else(|| SagaError::OrderNotReady("Order has no customer ID".to_string()))?;
@@ -90,11 +98,6 @@ where
                 quantity: item.quantity,
             })
             .collect();
-
-        // 2. Submit the order (stays Draft, records OrderSubmitted)
-        self.order_service
-            .submit_order(SubmitOrder::new(order_id))
-            .await?;
 
         // 3. Create the saga
         let saga_id = AggregateId::new();

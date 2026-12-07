@@ -84,7 +84,7 @@ impl InventoryView {
     pub async fn get_top_products_by_demand(&self, limit: usize) -> Vec<ProductDemand> {
         let state = self.state.read().await;
         let mut products: Vec<_> = state.products.values().cloned().collect();
-        products.sort_by(|a, b| b.total_quantity_ordered.cmp(&a.total_quantity_ordered));
+        products.sort_by_key(|p| std::cmp::Reverse(p.total_quantity_ordered));
         products.truncate(limit);
         products
     }
@@ -93,7 +93,7 @@ impl InventoryView {
     pub async fn get_top_products_by_revenue(&self, limit: usize) -> Vec<ProductDemand> {
         let state = self.state.read().await;
         let mut products: Vec<_> = state.products.values().cloned().collect();
-        products.sort_by(|a, b| b.total_revenue.cents().cmp(&a.total_revenue.cents()));
+        products.sort_by_key(|p| std::cmp::Reverse(p.total_revenue.cents()));
         products.truncate(limit);
         products
     }
@@ -321,7 +321,9 @@ impl Projection for InventoryView {
                 }
             }
             // Submitted and Processing don't change inventory
-            OrderEvent::OrderSubmitted(_) | OrderEvent::OrderProcessing(_) => {}
+            OrderEvent::OrderSubmitted(_)
+            | OrderEvent::OrderProcessing(_)
+            | OrderEvent::OrderExtended(_) => {}
         }
 
         state.position = state.position.advance();

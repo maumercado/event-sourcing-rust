@@ -238,7 +238,8 @@ impl Projection for OrderHistoryView {
             // State transitions don't affect history staging
             OrderEvent::OrderSubmitted(_)
             | OrderEvent::OrderReserved(_)
-            | OrderEvent::OrderProcessing(_) => {}
+            | OrderEvent::OrderProcessing(_)
+            | OrderEvent::OrderExtended(_) => {}
         }
 
         state.position = state.position.advance();

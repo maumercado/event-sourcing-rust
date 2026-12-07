@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::aggregate::{Aggregate, SnapshotCapable};
 
 use super::{
-    CustomerId, Money, OrderError, OrderEvent, OrderItem, OrderState, ProductId,
+    CustomerId, ExtensionFields, ExtensionTrigger, Money, OrderError, OrderEvent, OrderItem,
+    OrderState, ProductId,
     events::{ItemAddedData, ItemQuantityUpdatedData, OrderCreatedData},
+    merge_extension,
 };
 
 /// Order aggregate root.
@@ -37,6 +39,15 @@ pub struct Order {
 
     /// Total amount of the order.
     total_amount: Money,
+
+    /// Set once the order is submitted. Its contents are frozen from then on,
+    /// even though the state stays Draft until inventory is reserved.
+    #[serde(default)]
+    submitted: bool,
+
+    /// Customer-specific fields, built from OrderExtended events.
+    #[serde(default)]
+    extension: ExtensionFields,
 }
 
 impl Aggregate for Order {
@@ -67,6 +78,7 @@ impl Aggregate for Order {
             OrderEvent::ItemQuantityUpdated(data) => self.apply_item_quantity_updated(data),
             OrderEvent::OrderSubmitted(_) => {
                 // State transition happens in OrderReserved
+                self.submitted = true;
             }
             OrderEvent::OrderReserved(_) => {
                 self.state = OrderState::Reserved;
@@ -79,6 +91,9 @@ impl Aggregate for Order {
             }
             OrderEvent::OrderCancelled(_) => {
                 self.state = OrderState::Cancelled;
+            }
+            OrderEvent::OrderExtended(data) => {
+                merge_extension(&mut self.extension, data.fields);
             }
         }
     }
@@ -127,6 +142,11 @@ impl Order {
         self.total_amount
     }
 
+    /// Returns the customer-specific fields.
+    pub fn extension(&self) -> &ExtensionFields {
+        &self.extension
+    }
+
     /// Returns true if the order has items.
     pub fn has_items(&self) -> bool {
         !self.items.is_empty()
@@ -157,12 +177,7 @@ impl Order {
     ///
     /// If the item already exists, updates the quantity instead.
     pub fn add_item(&self, item: OrderItem) -> Result<Vec<OrderEvent>, OrderError> {
-        if !self.state.can_modify_items() {
-            return Err(OrderError::InvalidStateTransition {
-                current_state: self.state,
-                action: "add item",
-            });
-        }
+        self.ensure_modifiable("add item")?;
 
         if item.quantity == 0 {
             return Err(OrderError::InvalidQuantity {
@@ -191,12 +206,7 @@ impl Order {
 
     /// Removes an item from the order.
     pub fn remove_item(&self, product_id: ProductId) -> Result<Vec<OrderEvent>, OrderError> {
-        if !self.state.can_modify_items() {
-            return Err(OrderError::InvalidStateTransition {
-                current_state: self.state,
-                action: "remove item",
-            });
-        }
+        self.ensure_modifiable("remove item")?;
 
         if !self.items.contains_key(&product_id) {
             return Err(OrderError::ItemNotFound {
@@ -213,12 +223,7 @@ impl Order {
         product_id: ProductId,
         new_quantity: u32,
     ) -> Result<Vec<OrderEvent>, OrderError> {
-        if !self.state.can_modify_items() {
-            return Err(OrderError::InvalidStateTransition {
-                current_state: self.state,
-                action: "update item quantity",
-            });
-        }
+        self.ensure_modifiable("update item quantity")?;
 
         let existing = self
             .items
@@ -240,6 +245,31 @@ impl Order {
             // No change
             Ok(vec![])
         }
+    }
+
+    /// Sets or changes customer-specific fields.
+    ///
+    /// `fields` must already be checked against the customer's configuration.
+    /// Returns no events if nothing would change.
+    pub fn extend(
+        &self,
+        fields: ExtensionFields,
+        trigger: ExtensionTrigger,
+        config_version: Version,
+    ) -> Result<Vec<OrderEvent>, OrderError> {
+        self.ensure_modifiable("change extension")?;
+
+        let mut next = self.extension.clone();
+        merge_extension(&mut next, fields.clone());
+        if next == self.extension {
+            return Ok(vec![]);
+        }
+
+        Ok(vec![OrderEvent::order_extended(
+            fields,
+            trigger,
+            config_version,
+        )])
     }
 
     /// Submits the order for processing.
@@ -317,6 +347,25 @@ impl Order {
         }
 
         Ok(vec![OrderEvent::order_cancelled(reason, cancelled_by)])
+    }
+}
+
+// Guards
+impl Order {
+    /// Rejects changes to an order that is past the point of editing.
+    fn ensure_modifiable(&self, action: &'static str) -> Result<(), OrderError> {
+        if !self.state.can_modify_items() {
+            return Err(OrderError::InvalidStateTransition {
+                current_state: self.state,
+                action,
+            });
+        }
+
+        if self.submitted {
+            return Err(OrderError::AlreadySubmitted { action });
+        }
+
+        Ok(())
     }
 }
 

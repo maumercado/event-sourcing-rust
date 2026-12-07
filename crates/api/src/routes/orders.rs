@@ -5,7 +5,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, State};
 use common::AggregateId;
-use domain::{AddItem, CreateOrder, CustomerId, Money, OrderItem, OrderService, SubmitOrder};
+use domain::{
+    AddItem, CreateOrder, CustomerId, ExtensionFields, Money, Order, OrderItem, OrderService,
+    SubmitOrder,
+};
 use event_store::EventStore;
 use projections::{CurrentOrdersView, ProjectionProcessor};
 use saga::{
@@ -35,6 +38,8 @@ pub struct AppState<S: EventStore> {
 pub struct CreateOrderRequest {
     pub customer_id: Option<String>,
     pub items: Vec<OrderItemRequest>,
+    #[serde(default)]
+    pub extension: ExtensionFields,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +59,7 @@ pub struct OrderResponse {
     pub state: String,
     pub items: Vec<OrderItemResponse>,
     pub total_cents: i64,
+    pub extension: ExtensionFields,
 }
 
 #[derive(Serialize)]
@@ -104,7 +110,7 @@ pub async fn create<S: EventStore + Clone + 'static>(
         CustomerId::new()
     };
 
-    let cmd = CreateOrder::for_customer(customer_id);
+    let cmd = CreateOrder::for_customer(customer_id).with_extension(req.extension);
     let order_id = cmd.order_id;
     state.order_service.create_order(cmd).await?;
 
@@ -142,26 +148,7 @@ pub async fn get<S: EventStore + Clone + 'static>(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Order {id} not found")))?;
 
-    let items: Vec<OrderItemResponse> = order
-        .items()
-        .map(|item| OrderItemResponse {
-            product_id: item.product_id.to_string(),
-            product_name: item.product_name.clone(),
-            quantity: item.quantity,
-            unit_price_cents: item.unit_price.cents(),
-        })
-        .collect();
-
-    Ok(Json(OrderResponse {
-        id: aggregate_id.to_string(),
-        customer_id: order
-            .customer_id()
-            .map(|c| c.to_string())
-            .unwrap_or_default(),
-        state: order.state().to_string(),
-        items,
-        total_cents: order.total_amount().cents(),
-    }))
+    Ok(Json(order_response(aggregate_id, &order)))
 }
 
 /// GET /orders — list current (active) orders from projection.
@@ -197,6 +184,7 @@ pub async fn list<S: EventStore + Clone + 'static>(
                 state: o.state.to_string(),
                 items,
                 total_cents: o.total_amount.cents(),
+                extension: o.extension,
             }
         })
         .collect();
@@ -224,26 +212,24 @@ pub async fn submit<S: EventStore + Clone + 'static>(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Order {id} not found")))?;
 
-    let items: Vec<OrderItemResponse> = order
-        .items()
-        .map(|item| OrderItemResponse {
-            product_id: item.product_id.to_string(),
-            product_name: item.product_name.clone(),
-            quantity: item.quantity,
-            unit_price_cents: item.unit_price.cents(),
-        })
-        .collect();
+    Ok(Json(order_response(aggregate_id, &order)))
+}
 
-    Ok(Json(OrderResponse {
-        id: aggregate_id.to_string(),
-        customer_id: order
-            .customer_id()
-            .map(|c| c.to_string())
-            .unwrap_or_default(),
-        state: order.state().to_string(),
-        items,
-        total_cents: order.total_amount().cents(),
-    }))
+/// PATCH /orders/:id/extension — change an order's customer-specific fields.
+#[tracing::instrument(skip(state, payload))]
+pub async fn update_extension<S: EventStore + Clone + 'static>(
+    State(state): State<Arc<AppState<S>>>,
+    Path(id): Path<String>,
+    Json(payload): Json<ExtensionFields>,
+) -> Result<Json<OrderResponse>, ApiError> {
+    let aggregate_id = parse_aggregate_id(&id)?;
+
+    let result = state
+        .order_service
+        .update_extension(aggregate_id, payload)
+        .await?;
+
+    Ok(Json(order_response(aggregate_id, &result.aggregate)))
 }
 
 /// POST /orders/:id/fulfill — trigger saga execution for the order.
@@ -332,6 +318,30 @@ pub async fn events<S: EventStore + Clone + 'static>(
         .collect();
 
     Ok(Json(responses))
+}
+
+fn order_response(id: AggregateId, order: &Order) -> OrderResponse {
+    let items = order
+        .items()
+        .map(|item| OrderItemResponse {
+            product_id: item.product_id.to_string(),
+            product_name: item.product_name.clone(),
+            quantity: item.quantity,
+            unit_price_cents: item.unit_price.cents(),
+        })
+        .collect();
+
+    OrderResponse {
+        id: id.to_string(),
+        customer_id: order
+            .customer_id()
+            .map(|c| c.to_string())
+            .unwrap_or_default(),
+        state: order.state().to_string(),
+        items,
+        total_cents: order.total_amount().cents(),
+        extension: order.extension().clone(),
+    }
 }
 
 fn parse_aggregate_id(id: &str) -> Result<AggregateId, ApiError> {

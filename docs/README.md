@@ -10,6 +10,7 @@ This documentation explains the architectural patterns used in this project and 
 | [CQRS](./cqrs.md) | Separate read and write models | Implemented |
 | [Saga Pattern](./saga-pattern.md) | Manage distributed transactions | Planned (Phase 4) |
 | [Architecture](./architecture.md) | How patterns work together | Overview |
+| [Order Extensions](./order-extensions.md) | Customer-configured fields on orders | Implemented |
 
 ## Architecture Overview
 
