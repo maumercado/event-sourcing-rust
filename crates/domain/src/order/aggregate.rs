@@ -37,6 +37,11 @@ pub struct Order {
 
     /// Total amount of the order.
     total_amount: Money,
+
+    /// Set once the order is submitted. Its contents are frozen from then on,
+    /// even though the state stays Draft until inventory is reserved.
+    #[serde(default)]
+    submitted: bool,
 }
 
 impl Aggregate for Order {
@@ -67,6 +72,7 @@ impl Aggregate for Order {
             OrderEvent::ItemQuantityUpdated(data) => self.apply_item_quantity_updated(data),
             OrderEvent::OrderSubmitted(_) => {
                 // State transition happens in OrderReserved
+                self.submitted = true;
             }
             OrderEvent::OrderReserved(_) => {
                 self.state = OrderState::Reserved;
@@ -157,12 +163,7 @@ impl Order {
     ///
     /// If the item already exists, updates the quantity instead.
     pub fn add_item(&self, item: OrderItem) -> Result<Vec<OrderEvent>, OrderError> {
-        if !self.state.can_modify_items() {
-            return Err(OrderError::InvalidStateTransition {
-                current_state: self.state,
-                action: "add item",
-            });
-        }
+        self.ensure_modifiable("add item")?;
 
         if item.quantity == 0 {
             return Err(OrderError::InvalidQuantity {
@@ -191,12 +192,7 @@ impl Order {
 
     /// Removes an item from the order.
     pub fn remove_item(&self, product_id: ProductId) -> Result<Vec<OrderEvent>, OrderError> {
-        if !self.state.can_modify_items() {
-            return Err(OrderError::InvalidStateTransition {
-                current_state: self.state,
-                action: "remove item",
-            });
-        }
+        self.ensure_modifiable("remove item")?;
 
         if !self.items.contains_key(&product_id) {
             return Err(OrderError::ItemNotFound {
@@ -213,12 +209,7 @@ impl Order {
         product_id: ProductId,
         new_quantity: u32,
     ) -> Result<Vec<OrderEvent>, OrderError> {
-        if !self.state.can_modify_items() {
-            return Err(OrderError::InvalidStateTransition {
-                current_state: self.state,
-                action: "update item quantity",
-            });
-        }
+        self.ensure_modifiable("update item quantity")?;
 
         let existing = self
             .items
@@ -317,6 +308,25 @@ impl Order {
         }
 
         Ok(vec![OrderEvent::order_cancelled(reason, cancelled_by)])
+    }
+}
+
+// Guards
+impl Order {
+    /// Rejects changes to an order that is past the point of editing.
+    fn ensure_modifiable(&self, action: &'static str) -> Result<(), OrderError> {
+        if !self.state.can_modify_items() {
+            return Err(OrderError::InvalidStateTransition {
+                current_state: self.state,
+                action,
+            });
+        }
+
+        if self.submitted {
+            return Err(OrderError::AlreadySubmitted { action });
+        }
+
+        Ok(())
     }
 }
 

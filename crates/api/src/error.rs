@@ -42,7 +42,9 @@ impl IntoResponse for ApiError {
 fn domain_error_to_response(err: DomainError) -> (StatusCode, String) {
     match &err {
         DomainError::Order(order_err) => match order_err {
-            OrderError::InvalidStateTransition { .. } => (StatusCode::CONFLICT, err.to_string()),
+            OrderError::InvalidStateTransition { .. } | OrderError::AlreadySubmitted { .. } => {
+                (StatusCode::CONFLICT, err.to_string())
+            }
             OrderError::ItemNotFound { .. } => (StatusCode::NOT_FOUND, err.to_string()),
             OrderError::InvalidQuantity { .. }
             | OrderError::InvalidPrice { .. }

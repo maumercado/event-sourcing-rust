@@ -34,6 +34,10 @@ pub enum OrderError {
         action: &'static str,
     },
 
+    /// Order was submitted, so its contents can no longer change.
+    #[error("Cannot {action}: order has already been submitted")]
+    AlreadySubmitted { action: &'static str },
+
     /// Item not found in order.
     #[error("Item not found: {product_id}")]
     ItemNotFound { product_id: String },
