@@ -195,7 +195,7 @@ impl EventStore for InMemoryEventStore {
             .filter(|e| e.event_type == event_type)
             .cloned()
             .collect();
-        events.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+        events.sort_by_key(|a| a.timestamp);
         Ok(events)
     }
 
